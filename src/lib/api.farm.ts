@@ -3,7 +3,7 @@
  * /admin/farm/X is channel-api's /api/backoffice/farm/X: on the UAT box
  * nginx's /admin/farm/ location forwards it (deploy/nginx/ktda-bo-admin.conf),
  * in dev the Vite proxy does (vite.config.ts). Both check the caller's engine
- * session first and add the service token themselves; this file never sees
+ * session first and add the farm staff token themselves; this file never sees
  * that token and never sends an Authorization header.
  *
  * VITE_FARM_BASE=mock runs the section on the in-browser demo (src/mock/farm.ts)
@@ -14,8 +14,10 @@
  *
  * Writes carry an Idempotency-Key that stays the same for the same intent
  * until an answer is definite, so retrying after "did not confirm" can never
- * pay twice (CONTRACT §0). X-User-Id names the staff member for channel-api's
- * audit; the maker, checker and officer are named in the body. */
+ * pay twice (CONTRACT §0). Who is acting is channel-api's to say: the gateway
+ * forwards the member's engine session (X-Staff-Cookie), and channel-api
+ * checks it, the member's staff permissions, and that any maker, checker or
+ * officer name in the body is the member's own (403 actorMismatch). */
 
 import { FarmError, type LossBand, type OutbreakStatus, type PayoutStatus } from "./farmContract";
 import { advanceFrom, caseFrom, claimFrom, collectionFrom, farmErrorFrom, listOf, outbreakFrom, payoutFrom, policyFrom } from "./farmMappers";
@@ -32,16 +34,12 @@ const newKey = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString
 /** One key per intent until a definite answer (success or a refusal with a code). */
 const pendingKeys = new Map<string, string>();
 
-const subject = (actor: string | null | undefined) => (actor ? `staff:${actor}` : null);
-
-async function live(method: "GET" | "POST", path: string, body: unknown, actor: string | null, key: string | null): Promise<Answer> {
+async function live(method: "GET" | "POST", path: string, body: unknown, key: string | null): Promise<Answer> {
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), TIMEOUT_MS);
   const headers: Record<string, string> = { accept: "application/json" };
   if (method === "POST") headers["content-type"] = "application/json";
   if (key) headers["idempotency-key"] = key;
-  const who = subject(actor);
-  if (who) headers["x-user-id"] = who;
   try {
     let r: Response;
     try {
@@ -65,7 +63,7 @@ async function live(method: "GET" | "POST", path: string, body: unknown, actor: 
   }
 }
 
-async function call(method: "GET" | "POST", path: string, opts: { body?: unknown; actor?: string | null; intent?: string } = {}): Promise<unknown> {
+async function call(method: "GET" | "POST", path: string, opts: { body?: unknown; intent?: string } = {}): Promise<unknown> {
   const write = method === "POST";
   const intent = write ? opts.intent ?? `${path}|${JSON.stringify(opts.body ?? null)}` : null;
   let key: string | null = null;
@@ -73,7 +71,7 @@ async function call(method: "GET" | "POST", path: string, opts: { body?: unknown
     key = pendingKeys.get(intent) ?? newKey();
     pendingKeys.set(intent, key);
   }
-  const a = FARM_MOCK ? await farmMockCall(method, path, opts.body) : await live(method, path, opts.body, opts.actor ?? null, key);
+  const a = FARM_MOCK ? await farmMockCall(method, path, opts.body) : await live(method, path, opts.body, key);
   const ok = a.status >= 200 && a.status < 300 && a.json !== undefined;
   if (ok) {
     if (intent) pendingKeys.delete(intent);
@@ -91,26 +89,24 @@ const id = (v: string) => encodeURIComponent(v);
 
 export const farmApi = {
   outbreaks: async (status: OutbreakStatus) => listOf(await call("GET", `/outbreaks${q(status)}`), outbreakFrom),
-  confirmOutbreak: async (outbreakId: string, note: string, actor: string) =>
-    outbreakFrom(await call("POST", `/outbreaks/${id(outbreakId)}/confirm`, { body: { note }, actor })),
-  closeOutbreak: async (outbreakId: string, body: { falseAlarm: boolean; note: string }, actor: string) =>
-    outbreakFrom(await call("POST", `/outbreaks/${id(outbreakId)}/close`, { body, actor })),
+  confirmOutbreak: async (outbreakId: string, note: string) => outbreakFrom(await call("POST", `/outbreaks/${id(outbreakId)}/confirm`, { body: { note } })),
+  closeOutbreak: async (outbreakId: string, body: { falseAlarm: boolean; note: string }) => outbreakFrom(await call("POST", `/outbreaks/${id(outbreakId)}/close`, { body })),
 
   cases: async () => listOf(await call("GET", "/cases"), caseFrom),
-  /** `officerName` is the name the farmer reads under the reply. */
-  replyCase: async (caseId: string, body: { agree: boolean; conditionId: string; note: string; officerName: string }, actor: string) =>
-    caseFrom(await call("POST", `/cases/${id(caseId)}/reply`, { body, actor })),
+  /** `officerName`, when sent, must be the member's own full name (channel-api fills it in when left out). */
+  replyCase: async (caseId: string, body: { agree: boolean; conditionId: string; note: string; officerName?: string }) =>
+    caseFrom(await call("POST", `/cases/${id(caseId)}/reply`, { body })),
 
   policies: async () => listOf(await call("GET", "/cover/policies"), policyFrom),
   claims: async () => listOf(await call("GET", "/cover/claims"), claimFrom),
   /** The maker: approve with a loss band, or reject (no band). */
   decideClaim: async (claimId: string, body: { approve: boolean; lossBand: LossBand | null; maker: string }) =>
-    claimFrom(await call("POST", `/cover/claims/${id(claimId)}/decide`, { body, actor: body.maker })),
+    claimFrom(await call("POST", `/cover/claims/${id(claimId)}/decide`, { body })),
 
   payouts: async (status: PayoutStatus) => listOf(await call("GET", `/payouts${q(status)}`), payoutFrom),
   /** The checker: never the maker (channel-api answers 422 makerChecker). */
   approvePayout: async (payoutId: string, checker: string) =>
-    payoutFrom(await call("POST", `/payouts/${id(payoutId)}/approve`, { body: { checker }, actor: checker })),
+    payoutFrom(await call("POST", `/payouts/${id(payoutId)}/approve`, { body: { checker } })),
 
   advances: async (status?: string | null) => listOf(await call("GET", `/advances${q(status)}`), advanceFrom),
   collections: async (status?: "arrears" | null) => listOf(await call("GET", `/collections${q(status)}`), collectionFrom),
@@ -120,7 +116,7 @@ export const farmApi = {
    * can't carry headers and the answer must not be cached, so it is fetched
    * here and handed over as an object URL (the caller revokes it).
    */
-  photo: async (owner: PhotoOwner, ownerId: string, index: number, actor: string | null): Promise<string> => {
+  photo: async (owner: PhotoOwner, ownerId: string, index: number): Promise<string> => {
     const path = `${owner === "case" ? "/cases" : "/cover/claims"}/${id(ownerId)}/photos/${Math.max(0, Math.floor(index))}`;
     if (FARM_MOCK) return farmMockPhoto(owner, ownerId, index);
     const ctl = new AbortController();
@@ -128,8 +124,7 @@ export const farmApi = {
     try {
       let r: Response;
       try {
-        const who = subject(actor);
-        r = await fetch(`${BASE}${path}`, { headers: { accept: "image/*", ...(who ? { "x-user-id": who } : {}) }, credentials: "same-origin", cache: "no-store", signal: ctl.signal });
+        r = await fetch(`${BASE}${path}`, { headers: { accept: "image/*" }, credentials: "same-origin", cache: "no-store", signal: ctl.signal });
       } catch {
         throw farmErrorFrom(0, undefined);
       }

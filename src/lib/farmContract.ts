@@ -1,7 +1,8 @@
 /* The farm staff API (ktda docs/nawiri-farm-features/CONTRACT.md §10):
  * channel-api's /api/backoffice/farm/**, reached through this back office's
  * own gateway at /admin/farm/* (deploy/nginx/ktda-bo-admin.conf), which adds
- * the service token server-side. The browser never holds that token.
+ * channel-api's farm staff token server-side and passes the session on as
+ * X-Staff-Cookie. The browser never holds that token.
  *
  * `Raw*` are the answers exactly as channel-api's FarmViews records name
  * their fields; farmMappers.ts turns them into the shapes the pages read.
@@ -169,10 +170,11 @@ export function staffName(who: string | null | undefined, me?: string | null): s
  *    gateway/dev proxy saying it has no target or token);
  *  - unreachable: the network, or channel-api down behind the gateway;
  *  - featureOff: channel-api has the farm features switched off;
- *  - signedOut: the gateway found no live back-office session;
- *  - refused: channel-api did not accept the gateway's service token;
+ *  - signedOut: no live back-office session (the gateway or channel-api);
+ *  - notStaff: signed in, but not an active member of this back office's staff;
+ *  - refused: channel-api did not accept the gateway's farm staff token;
  *  - anything else is channel-api's own `code` (makerChecker, conflict, …). */
-export type FarmErrorKind = "notConfigured" | "unreachable" | "featureOff" | "signedOut" | "refused" | "notFound" | "request";
+export type FarmErrorKind = "notConfigured" | "unreachable" | "featureOff" | "signedOut" | "notStaff" | "refused" | "notFound" | "request";
 
 export class FarmError extends Error {
   readonly kind: FarmErrorKind;
@@ -190,4 +192,4 @@ export class FarmError extends Error {
 
 /** The four that mean the whole Farm section is out, not one record. */
 export const sectionDown = (e: unknown): e is FarmError =>
-  e instanceof FarmError && (e.kind === "notConfigured" || e.kind === "unreachable" || e.kind === "featureOff" || e.kind === "signedOut" || e.kind === "refused");
+  e instanceof FarmError && (e.kind === "notConfigured" || e.kind === "unreachable" || e.kind === "featureOff" || e.kind === "signedOut" || e.kind === "notStaff" || e.kind === "refused");

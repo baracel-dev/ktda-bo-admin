@@ -188,8 +188,15 @@ export function farmErrorFrom(status: number, json: unknown, write = false): Far
 
   if (status >= 200 && status < 300) return new FarmError("notConfigured", NOT_CONFIGURED, status, code);
   if (code === "farmNotConfigured") return new FarmError("notConfigured", message ?? NOT_CONFIGURED, status, code);
-  // Only the gateway says signedOut (JSON). channel-api's own 401 has an empty body: it refused the service token.
+  // signedOut is JSON from the gateway or channel-api. channel-api's 401 with an empty body refused the gateway's token.
   if (status === 401 && code === "signedOut") return new FarmError("signedOut", "Your back-office session has ended. Sign out, sign in again and retry.", status, code);
+  // Who may do what is channel-api's to say (the member's engine session and staff record): its own words, no codes.
+  if (code === "notStaff") return new FarmError("notStaff", "You are signed in, but your back office access is not active, so the farm pages are closed to you. Ask an administrator to check your account on Users & roles.", status, code);
+  if (code === "notAllowed" && status === 403) return new FarmError("request", "Your roles do not allow this. Nothing was done. An administrator can change your roles on Users & roles.", status, code);
+  if (code === "actorMismatch") return new FarmError("request", "This can only be done in your own name, as the signed-in staff member. Nothing was done. Reload the page and try again.", status, code);
+  if (code === "staffCheckUnavailable") return new FarmError("unreachable", "The back office cannot check who you are right now (the sign-in service or the staff directory is not answering). Nothing was done; try again in a minute.", status, code);
+  if (code === "farmUnavailable") return new FarmError("unreachable", write ? UNCONFIRMED : UNREACHABLE, status, code);
+  if (code === "tooLarge") return new FarmError("request", "That was too long to send. Shorten the note and try again.", status, code);
   if (status === 401 || (status === 403 && !code)) {
     return new FarmError("refused", "The farm service did not accept this back office's service key. Whoever runs the server needs to re-run the back-office provisioning.", status, code);
   }
@@ -197,7 +204,7 @@ export function farmErrorFrom(status: number, json: unknown, write = false): Far
     if (code === "featureOff") return new FarmError("featureOff", message ?? "Farm features are switched off on the farm service.", status, code);
     if (!isJson) return new FarmError("notConfigured", NOT_CONFIGURED, status, code);
     if (code === "notFound") return new FarmError("notFound", message ?? "That record no longer exists. Refresh the list.", status, code);
-    if (code === "notAllowed") return new FarmError("request", message ?? "The farm gateway does not allow this request.", status, code);
+    if (code === "notFarmCall" || code === "notAllowed") return new FarmError("request", "The farm gateway does not allow this request.", status, code);
     // Spring's own 404 (no code): this channel-api has no farm staff API.
     return new FarmError("featureOff", "The farm service here has no staff API for farm features yet.", status, code);
   }

@@ -8,7 +8,8 @@ import {
   type OfficerCase, type Outbreak, type OutbreakStatus,
 } from "../../lib/farmContract";
 import { FarmPhotos } from "./FarmPhotos";
-import { Choice, Fact, FarmEmpty, FarmProblem, GrowerLink, ListSkeleton } from "./shared";
+import { Choice, Fact, FarmEmpty, FarmProblem, GrowerLink, ListSkeleton, NoRole } from "./shared";
+import { ACT } from "../../lib/staffContract";
 import { message, useFarm, useFarmActor } from "./farmHooks";
 
 /* Crop health (CONTRACT §10): outbreaks the crop doctor's reports point to,
@@ -131,6 +132,7 @@ function OutbreakDialog({ o, onClose, onDone }: { o: Outbreak; onClose: () => vo
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState<"confirm" | "close" | null>(null);
   const decidable = o.status !== "closed";
+  const allowed = actor.may(ACT.approvalsDecide);
   const urgent = isQuarantine(o.conditionId) && o.status === "open";
 
   const act = async (what: "confirm" | "close") => {
@@ -139,8 +141,8 @@ function OutbreakDialog({ o, onClose, onDone }: { o: Outbreak; onClose: () => vo
     setBusy(what);
     setErr(null);
     try {
-      if (what === "confirm") await farmApi.confirmOutbreak(o.id, note.trim(), actor.id);
-      else await farmApi.closeOutbreak(o.id, { falseAlarm: o.status === "open", note: note.trim() }, actor.id);
+      if (what === "confirm") await farmApi.confirmOutbreak(o.id, note.trim());
+      else await farmApi.closeOutbreak(o.id, { falseAlarm: o.status === "open", note: note.trim() });
       toast.push(what === "confirm" ? `${o.name} at ${o.buyingCentre} confirmed.` : o.status === "open" ? "Closed as a false alarm." : "Outbreak closed.");
       onDone();
     } catch (e) {
@@ -160,12 +162,13 @@ function OutbreakDialog({ o, onClose, onDone }: { o: Outbreak; onClose: () => vo
       title={o.name}
       footer={
         decidable ? (
-          <div className="flex w-full flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-            <Button variant="outline" className="min-h-11 sm:min-h-0" disabled={!!busy} onClick={() => void act("close")}>
+          <div className="flex w-full flex-col-reverse flex-wrap gap-2 sm:flex-row sm:justify-end">
+            {!allowed && <NoRole id="outbreak-no-role" what="confirming or closing outbreaks" />}
+            <Button variant="outline" className="min-h-11 sm:min-h-0" disabled={!!busy || !allowed} aria-describedby={allowed ? undefined : "outbreak-no-role"} onClick={() => void act("close")}>
               <X size={15} /> {o.status === "open" ? (busy === "close" ? "Closing…" : "Close as false alarm") : busy === "close" ? "Closing…" : "Close outbreak"}
             </Button>
             {o.status === "open" && (
-              <Button className="min-h-11 sm:min-h-0" disabled={!!busy} onClick={() => void act("confirm")}>
+              <Button className="min-h-11 sm:min-h-0" disabled={!!busy || !allowed} aria-describedby={allowed ? undefined : "outbreak-no-role"} onClick={() => void act("confirm")}>
                 <Check size={15} /> {busy === "confirm" ? "Confirming…" : "Confirm outbreak"}
               </Button>
             )}
@@ -197,7 +200,7 @@ function OutbreakDialog({ o, onClose, onDone }: { o: Outbreak; onClose: () => vo
           </section>
         )}
         <p className="font-mono text-[11.5px] text-text-faint" title={o.id}>Outbreak {shortId(o.id)}</p>
-        {decidable && (
+        {decidable && allowed && (
           <Field label="Note" hint={`Saved in the audit log as yours (${actor.id ?? "not signed in"}). A false alarm also goes into the crop doctor's test set.`} error={err ?? undefined}>
             <Textarea value={note} maxLength={NOTE_MAX} onChange={(e) => (setNote(e.target.value), setErr(null))} placeholder="What you checked, e.g. visited 3 farms at Kiambogo, brown spots on young shoots" aria-invalid={!!err} />
           </Field>
@@ -281,6 +284,7 @@ function CaseDialog({ c, onClose, onDone }: { c: OfficerCase; onClose: () => voi
   const actor = useFarmActor();
   const toast = useToast();
   const canAgree = c.conditionIds.length > 0;
+  const allowed = actor.may(ACT.approvalsDecide);
   const [verdict, setVerdict] = useState<"agree" | "overturn">(canAgree ? "agree" : "overturn");
   const [condition, setCondition] = useState("");
   const [note, setNote] = useState("");
@@ -299,7 +303,8 @@ function CaseDialog({ c, onClose, onDone }: { c: OfficerCase; onClose: () => voi
     setBusy(true);
     setErr(null);
     try {
-      await farmApi.replyCase(c.id, { agree, conditionId, note: note.trim(), officerName: actor.name }, actor.id);
+      // Only the member's own full name; without one channel-api signs it with the name in the staff directory.
+      await farmApi.replyCase(c.id, { agree, conditionId, note: note.trim(), ...(actor.fullName ? { officerName: actor.fullName } : {}) });
       toast.push(`Reply sent. ${who} sees it in the farm inbox.`);
       onDone();
     } catch (e) {
@@ -318,9 +323,12 @@ function CaseDialog({ c, onClose, onDone }: { c: OfficerCase; onClose: () => voi
       title={c.farmerName ?? c.grower ?? "Officer case"}
       footer={
         c.reply ? undefined : (
-          <Button className="min-h-11 w-full sm:min-h-0 sm:w-auto" disabled={busy} onClick={() => void send()}>
-            <MessageSquareReply size={15} /> {busy ? "Sending…" : "Send reply"}
-          </Button>
+          <div className="flex w-full flex-wrap justify-end gap-2">
+            {!allowed && <NoRole id="case-no-role" what="answering officer cases" />}
+            <Button className="min-h-11 w-full sm:min-h-0 sm:w-auto" disabled={busy || !allowed} aria-describedby={allowed ? undefined : "case-no-role"} onClick={() => void send()}>
+              <MessageSquareReply size={15} /> {busy ? "Sending…" : "Send reply"}
+            </Button>
+          </div>
         )
       }
     >
@@ -362,7 +370,7 @@ function CaseDialog({ c, onClose, onDone }: { c: OfficerCase; onClose: () => voi
             </b>
             {c.reply.note && <p className="mt-1 text-[13px] text-text-soft">“{c.reply.note}”</p>}
           </div>
-        ) : (
+        ) : !allowed ? null : (
           <div className="grid gap-4">
             <div className="grid gap-1.5">
               <span className="text-[13px] font-medium text-text-soft">Your finding</span>
@@ -389,7 +397,7 @@ function CaseDialog({ c, onClose, onDone }: { c: OfficerCase; onClose: () => voi
               <Textarea value={note} maxLength={NOTE_MAX} onChange={(e) => (setNote(e.target.value), setErr(null))} placeholder="e.g. I will visit on Thursday. Until then, hard-pluck the bushes with spots." aria-invalid={err?.on === "note"} />
             </Field>
             <NotePanel tone="info">
-              The farmer reads this reply signed <b className="text-text" data-testid="officer-name">{actor.name}</b>, your name on this back office.
+              The farmer reads this reply signed <b className="text-text" data-testid="officer-name">{actor.name}</b>{actor.fullName ? ", your name on this back office" : ""}.
             </NotePanel>
           </div>
         )}

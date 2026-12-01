@@ -58,63 +58,69 @@ back office refuses a larger file before sending it.)
 
 The Farm pages call `/admin/farm/<path>`, which nginx forwards to channel-api's
 `/api/backoffice/farm/<path>` on `127.0.0.1:5331` (ktda
-`docs/nawiri-farm-features/CONTRACT.md` §10). channel-api answers those only to
-its service role, the `KTDA_SERVICE_TOKEN` bearer, and the browser must never
-hold that token, so the `/admin/farm/` location is a gateway:
+`docs/nawiri-farm-features/CONTRACT.md` §10).
+
+**channel-api owns who may do what.** Every call carries the member's engine
+session as `X-Staff-Cookie`. channel-api asks the engine (`GET /api/auth/me`)
+who that is, then omnichannel's staff directory (`GET
+/api/operator/staff/me`) whether they are an active member and which
+permission keys they hold. Reads need an active member; deciding a hail
+claim, confirming or closing an outbreak and answering a case need
+`act:approvals.decide`; approving a payout needs `act:payouts.release`. The
+maker and checker it stores are the member's email, the officer name their
+full name; a different name in the body is refused. Its refusals, all JSON
+with a `code`: 401 `signedOut`, 403 `notStaff`, 403 `notAllowed`, 403
+`actorMismatch`, 503 `staffCheckUnavailable`, and 422 `makerChecker` (the
+checker made the payout). The pages show each in plain words, and grey out
+the actions a member's keys do not allow, with the reason.
+
+**The `/admin/farm/` location is the gateway in front of it:**
 
 - **Only the calls the pages make.** The `$ktda_bo_farm_allowed` map lists each
-  method and path (ids must be UUIDs, photo indexes small numbers) and the only
-  query is `?status=<word>`. Anything else is a JSON 404
-  (`{"code":"notAllowed"}`) that never reaches channel-api.
-- **Only for a live back-office session.** `auth_request` asks the engine's
-  `GET /api/auth/me` (the check `functions/omni`'s `signedIn()` makes) with the
-  caller's cookie and no other header. No session is a JSON 401
-  (`{"code":"signedOut"}`); the engine down is a 500, never a pass.
-- **The token is added here.** Every browser header is dropped
-  (`proxy_pass_request_headers off`), `Authorization` and `Cookie` included;
-  only `Accept`, `Content-Type`, `Idempotency-Key` and a well-formed
-  `X-User-Id` (`staff:<email>`, for channel-api's audit) go on. `Authorization:
-  Bearer <token>` comes from `/etc/nginx/ktda-bo-farm-token.conf`.
+  method and path (ids must be UUIDs, photo indexes small numbers; anchored
+  with `\z`) and the only query is `?status=<word>`. Anything else is a JSON
+  404 (`{"code":"notFarmCall"}`) that never reaches channel-api.
+- **A first gate on the session.** `auth_request` asks the engine's `GET
+  /api/auth/me` (the check `functions/omni`'s `signedIn()` makes) with the
+  caller's cookie and no other header, so a call with no session never reaches
+  channel-api (JSON 401 `signedOut`).
+- **The session goes on, the token is added.** Every browser header is dropped
+  (`proxy_pass_request_headers off`), `Authorization` included; only `Accept`,
+  `Content-Type` and `Idempotency-Key` go on, the browser's `Cookie` goes as
+  `X-Staff-Cookie`, and `Authorization: Bearer <FARM_STAFF_TOKEN>` comes from
+  `/etc/nginx/ktda-bo-farm-token.conf`. `FARM_STAFF_TOKEN` opens
+  `/api/backoffice/farm/**` and nothing else; the gateway never carries
+  channel-api's `KTDA_SERVICE_TOKEN`.
+- **nginx's own errors are JSON too:** the session check failing (engine down)
+  is 503 `staffCheckUnavailable`, channel-api down or slow is 503
+  `farmUnavailable`, a body over 64 KB is 413 `tooLarge`. channel-api's own
+  answers pass through untouched.
 - **Small and uncached.** JSON bodies only (`client_max_body_size 64k`);
   every answer, photos included, goes back `Cache-Control: no-store` and
   `X-Content-Type-Options: nosniff`.
 
+The engine's `JSESSIONID` reaches `/admin/farm/`: the engine runs with no
+servlet context path, so its cookie `Path` is `/`, and `/admin/tok/` passes the
+engine's `Set-Cookie` on unchanged (no `proxy_cookie_path`).
+
 `provision-ktda-bo-admin.sh` writes `/etc/nginx/ktda-bo-farm-token.conf`
-(owner root, mode 600, SELinux-labelled) from `KTDA_SERVICE_TOKEN` in
+(owner root, mode 600, SELinux-labelled) from `FARM_STAFF_TOKEN` in
 channel-api's `/home/ec2-user/ktda-channel-api/app.env` (override with
-`CHANNEL_ENV=`). It never prints the token, refuses an `app.env` that is not
-root-owned with mode 600 or 400, refuses channel-api's development token, and
-refuses a token with characters an nginx string cannot carry safely; a
-refusal still writes the 503 include (so nginx keeps loading) and then stops the
-deploy. The include is written before the site config that includes it. When
-channel-api is not on the box the include answers `503 farmNotConfigured`, and
-the Farm pages say the farm service is not connected; the rest of the back
-office is unaffected. **Re-run the provisioning (or a deploy) after
-channel-api's service token changes.**
+`CHANNEL_ENV=`; ktda's `deploy/provision-channel-api.sh` generates it). It
+never prints the token, refuses an `app.env` that is not root-owned with mode
+600 or 400, refuses a `FARM_STAFF_TOKEN` equal to `KTDA_SERVICE_TOKEN` or to
+the development token, and refuses a token an nginx string cannot carry
+safely. A refusal still writes the 503 include (so nginx keeps loading) and
+then stops the deploy; the include is written before the site config that
+includes it, and a failed run removes its temporary copy. Without a
+`FARM_STAFF_TOKEN` the include answers `503 farmNotConfigured`, and the Farm
+pages say the farm service is not connected; the rest of the back office is
+unaffected. **Provision channel-api first, and re-run this provisioning (or a
+deploy) after channel-api's farm staff token changes.**
 
-Who decided what, and how far to trust it (UAT only): the Farm pages name the
-signed-in staff member as the maker (hail claim), checker (payout) or officer
-(case reply) in the request body, and channel-api refuses a payout's checker
-who is its maker (`422 makerChecker`). But nginx cannot read who the engine
-session belongs to, so on the box:
-
-- **any active engine account gets through the gate** (the engine's
-  `/api/auth/me` checks no role), and the Farm pages have no page key of their
-  own in the staff directory yet; and
-- **one signed-in member who edits a request can name any maker or checker**,
-  so channel-api's string comparison does not stop one person acting as two.
-  The page itself never offers it (a member's own payout shows "You made this
-  payout"), but the server-side rule is only as strong as that.
-
-The dev gateway (`vite.config.ts`) already binds the actor to the session: it
-sets `X-User-Id` from it and refuses a body whose `maker` or `checker` is not
-the signed-in member (`403 actorMismatch`). Before real money moves, the box
-needs the same: a staff identity on channel-api (ktda OPERATIONS.md §7), or a
-gateway that reads the session, plus farm permission keys in the staff
-directory. With the simulated insurer and lender off on UAT (no
-`KTDA_DEMO_SEED`), channel-api refuses to pay any payout anyway (`409
-coverClosed`, shown to staff as "The partner insurer is not live on this server
-yet").
+With the simulated insurer and lender off on UAT (no `KTDA_DEMO_SEED`),
+channel-api refuses to pay any payout (`409 coverClosed`, shown to staff as
+"The partner insurer is not live on this server yet").
 
 Check it after a deploy, on the box:
 
@@ -124,11 +130,16 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8185/admin/farm/nope  
 sudo stat -c '%a %U' /etc/nginx/ktda-bo-farm-token.conf                              # 600 root
 ```
 
-In development the Vite dev server is the gateway (`vite.config.ts`): set
-`KTDA_SERVICE_TOKEN` (and `FARM_API_TARGET` when channel-api is not on
-`http://127.0.0.1:5331`) in the environment or an untracked `.env.local`, with
-`TOK_TARGET` for the session check. Building or running with
-`VITE_FARM_BASE=mock` puts the Farm pages on the in-browser demo instead.
+In development the Vite dev server is the gateway (`vite.config.ts`), with the
+same allow-list, session gate and `X-Staff-Cookie`: set `FARM_STAFF_TOKEN` (and
+`FARM_API_TARGET` when channel-api is not on `http://127.0.0.1:5331`) in the
+environment or an untracked `.env.local`, with `TOK_TARGET` for the session
+check. Without `FARM_STAFF_TOKEN` it falls back to `KTDA_SERVICE_TOKEN` and
+warns. It verifies the engine's TLS certificate unless
+`FARM_DEV_INSECURE_TLS=1`. It leaves the maker, checker and officer checks to
+channel-api, and refuses a write whose body is not a JSON object (400).
+Running with `VITE_FARM_BASE=mock` puts the Farm pages on the in-browser demo
+instead.
 
 ## Deploy
 

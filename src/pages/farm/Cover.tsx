@@ -10,7 +10,7 @@ import {
   type Claim, type LossBand, type Payout, type PayoutStatus, type Policy,
 } from "../../lib/farmContract";
 import { FarmPhotos } from "./FarmPhotos";
-import { Choice, Fact, FarmEmpty, FarmProblem, GrowerLink, ListSkeleton, PartnerStrip } from "./shared";
+import { Choice, Fact, FarmEmpty, FarmProblem, GrowerLink, ListSkeleton, NoRole, PartnerStrip } from "./shared";
 import { kes, message, useFarm, useFarmActor } from "./farmHooks";
 
 /* Cover (CONTRACT §10): frost and hail cover for tea. Frost pays from the
@@ -233,6 +233,7 @@ function ClaimDialog({ c, policy, onClose, onDone }: { c: Claim; policy: Policy 
   const [busy, setBusy] = useState(false);
   const lossBand = Number(band) as LossBand;
   const open = c.status === "submitted";
+  const allowed = actor.may(ACT.approvalsDecide);
 
   const decide = async (approve: boolean) => {
     if (!actor.id) return setErr("Sign in again: the maker is the signed-in staff member.");
@@ -266,11 +267,12 @@ function ClaimDialog({ c, policy, onClose, onDone }: { c: Claim; policy: Policy 
             </Button>
           </div>
         ) : (
-          <div className="flex w-full flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-            <Button variant="outline" className="min-h-11 sm:min-h-0" disabled={busy} onClick={() => setRejecting(true)}>
+          <div className="flex w-full flex-col-reverse flex-wrap gap-2 sm:flex-row sm:justify-end">
+            {!allowed && <NoRole id="claim-no-role" what="deciding hail claims" />}
+            <Button variant="outline" className="min-h-11 sm:min-h-0" disabled={busy || !allowed} aria-describedby={allowed ? undefined : "claim-no-role"} onClick={() => setRejecting(true)}>
               <X size={15} /> Reject
             </Button>
-            <Button className="min-h-11 sm:min-h-0" disabled={busy} onClick={() => void decide(true)}>
+            <Button className="min-h-11 sm:min-h-0" disabled={busy || !allowed} aria-describedby={allowed ? undefined : "claim-no-role"} onClick={() => void decide(true)}>
               <Check size={15} /> {busy ? "Approving…" : `Approve at ${band}%`}
             </Button>
           </div>
@@ -297,7 +299,7 @@ function ClaimDialog({ c, policy, onClose, onDone }: { c: Claim; policy: Policy 
             ) : (
               <div className="grid gap-2">
                 <span className="text-[13px] font-medium text-text-soft">Loss band</span>
-                <Choice label="Loss band" value={band} onChange={(v) => (setBand(v), setErr(null))} options={LOSS_BANDS.map((b) => ({ value: `${b}` as `${LossBand}`, label: `${b}%` }))} disabled={busy} />
+                <Choice label="Loss band" value={band} onChange={(v) => (setBand(v), setErr(null))} options={LOSS_BANDS.map((b) => ({ value: `${b}` as `${LossBand}`, label: `${b}%` }))} disabled={busy || !allowed} />
                 <p className="text-[13px] text-text-soft">
                   {policy ? (
                     <>Payout <b className="tabular text-text" data-testid="claim-payout">{kes(Math.floor((policy.sumInsuredCents * lossBand) / 100))}</b>, paid once a second person approves it.</>

@@ -87,6 +87,10 @@ const ROUTE_KEYS: [string, string][] = [
   ["/token-console/configuration", PAGE.settings],
   ["/feature-flags", PAGE.settings],
   ["/system", PAGE.settings],
+  // The Farm pages are farmer services; channel-api checks the actions (act:approvals.decide, act:payouts.release).
+  ["/crop-health", PAGE.farmers],
+  ["/cover", PAGE.farmers],
+  ["/advances", PAGE.farmers],
 ];
 
 export function pageKeyFor(pathname: string, search = ""): string | null {

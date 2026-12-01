@@ -1,5 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
-import { STAFF, json, signIn } from "./stubs";
+import { ALL_PERMISSIONS, STAFF, json, signIn, staffView, stubStaffMe } from "./stubs";
 import { ADVANCE, CASE, CLAIM, COLLECTION, OUTBREAK, PAYOUT, POLICY, QUARANTINE } from "./farm-fixtures";
 
 /* The Farm pages (Crop health, Cover, Advances) on the farm staff API at
@@ -91,7 +91,8 @@ test("crop health: confirming needs a note and goes out as the signed-in member;
   const post = sent.find((s) => s.method === "POST")!;
   expect(post.path).toBe(`/outbreaks/${OUTBREAK.id}/confirm`);
   expect(post.body).toEqual({ note: "Visited 3 farms at Kiambogo: brown spots on young shoots." });
-  expect(post.headers["x-user-id"]).toBe(`staff:${ME}`);
+  // Who acts is channel-api's to read from the session: the page states nobody.
+  expect(post.headers["x-user-id"]).toBeUndefined();
   expect(post.headers["idempotency-key"]).toBeTruthy();
   for (const s of sent) expect(s.headers.authorization).toBeUndefined();
 });
@@ -246,6 +247,69 @@ test("cover: policies table", async ({ page }) => {
   await expect(table).toContainText("KES 360.00");
 });
 
+/* ---------- who may decide (the staff directory's keys, as channel-api checks them) ---------- */
+
+const READ_ONLY = ALL_PERMISSIONS.filter((p) => p.startsWith("page:"));
+
+test("a member without act:approvals.decide sees every record but cannot decide claims, outbreaks or cases", async ({ page }) => {
+  await stubStaffMe(page, staffView({ roles: ["READ_ONLY"], permissions: READ_ONLY }));
+  const sent = await stubFarm(page);
+  await page.goto("/cover");
+  // Approving payouts needs act:payouts.release, which READ_ONLY lacks too.
+  await expect(page.locator(`[data-payout="${PAYOUT.id}"]`).getByTestId("payout-blocked")).toContainText("Your roles do not allow releasing payouts");
+  await page.getByRole("tab", { name: /Hail claims/ }).click();
+  await page.locator(`[data-claim="${CLAIM.id}"]`).click();
+  await expect(page.getByTestId("farm-no-role")).toContainText("Your roles do not allow deciding hail claims");
+  await expect(page.getByRole("button", { name: "Approve at 50%" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Reject", exact: true })).toBeDisabled();
+  await page.keyboard.press("Escape");
+
+  await page.goto("/crop-health");
+  await page.locator(`[data-outbreak="${OUTBREAK.id}"]`).click();
+  await expect(page.getByTestId("farm-no-role")).toContainText("confirming or closing outbreaks");
+  await expect(page.getByRole("button", { name: "Confirm outbreak" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Close as false alarm" })).toBeDisabled();
+  await expect(page.getByTestId("outbreak-dialog").getByRole("textbox")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("tab", { name: /Officer cases/ }).click();
+  await page.locator(`[data-case="${CASE.id}"]`).click();
+  await expect(page.getByTestId("farm-no-role")).toContainText("answering officer cases");
+  await expect(page.getByRole("button", { name: "Send reply" })).toBeDisabled();
+  expect(sent.filter((s) => s.method === "POST")).toEqual([]);
+});
+
+test("a member with the keys decides; channel-api's own refusals show in plain words", async ({ page }) => {
+  await stubStaffMe(page, staffView());
+  let answer = envelope(403, "notAllowed", "Missing act:approvals.decide");
+  await stubFarm(page, { post: () => answer });
+  await page.goto("/cover");
+  await page.getByRole("tab", { name: /Hail claims/ }).click();
+  await page.locator(`[data-claim="${CLAIM.id}"]`).click();
+  await page.getByRole("button", { name: "Approve at 50%" }).click();
+  const dialog = page.getByTestId("claim-dialog");
+  await expect(dialog).toContainText("Your roles do not allow this. Nothing was done.");
+  answer = envelope(403, "actorMismatch", "maker is not the signed-in member");
+  await page.getByRole("button", { name: "Approve at 50%" }).click();
+  await expect(dialog).toContainText("This can only be done in your own name");
+  await expect(dialog).not.toContainText(/notAllowed|actorMismatch|act:approvals/);
+});
+
+test("a member with no full name: the reply goes without an officer name (channel-api signs it)", async ({ page }) => {
+  await page.route(/\/tok\/auth\/me$/, (route) => json(route, { email: STAFF.email, roles: ["ADMIN"], admin: true }));
+  const sent = await stubFarm(page, { post: () => ({ status: 200, body: { ...CASE, status: "answered", agree: true, conditionId: "helopeltis", note: "Visit Thursday.", officerName: "Amina Ops", answeredAt: "2026-12-02T08:00:00Z" } }) });
+  await page.goto("/crop-health");
+  await page.getByRole("tab", { name: /Officer cases/ }).click();
+  await page.locator(`[data-case="${CASE.id}"]`).click();
+  const dialog = page.getByTestId("case-dialog");
+  await expect(dialog.getByTestId("officer-name")).toHaveText("your name on this back office");
+  await dialog.getByRole("textbox").fill("Visit Thursday.");
+  await page.getByRole("button", { name: "Send reply" }).click();
+  await expect(page.getByText(/Reply sent/)).toBeVisible();
+  const body = sent.find((s) => s.method === "POST")!.body!;
+  expect(body).toEqual({ agree: true, conditionId: "helopeltis", note: "Visit Thursday." });
+});
+
 /* ---------- Advances ---------- */
 
 test("advances: the tiles, the book and the arrears", async ({ page }) => {
@@ -300,6 +364,8 @@ const SECTION_STATES: [string, (r: Route) => Promise<void>, string, string][] = 
   ["switched off", (r) => json(r, envelope(404, "featureOff", "Farm features are not available").body, 404), "featureOff", "Farm features are switched off"],
   ["signed out at the gateway", (r) => json(r, { code: "signedOut", message: "Sign in to the back office first." }, 401), "signedOut", "Your session has ended"],
   ["the service key refused (channel-api's own 401)", html(401, ""), "refused", "The farm service refused this back office"],
+  ["not an active staff member (channel-api's 403 notStaff)", (r) => json(r, envelope(403, "notStaff", "No active staff record").body, 403), "notStaff", "Your back office access is not active"],
+  ["the staff check down (503 staffCheckUnavailable)", (r) => json(r, envelope(503, "staffCheckUnavailable", "Engine down").body, 503), "unreachable", "The farm service cannot be reached"],
 ];
 
 for (const [name, answer, kind, title] of SECTION_STATES) {

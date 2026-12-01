@@ -4,7 +4,7 @@
 
 import type { ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { CloudOff, KeyRound, LogIn, PlugZap, PowerOff, RotateCw } from "lucide-react";
+import { CloudOff, KeyRound, Lock, LogIn, PlugZap, PowerOff, RotateCw, ShieldOff } from "lucide-react";
 import { Button, NotePanel, Skeleton } from "../../ui";
 import { FarmError, sectionDown } from "../../lib/farmContract";
 import { useAuth } from "../../lib/auth";
@@ -26,6 +26,7 @@ const PROBLEM: Record<string, { tone: "info" | "warning" | "danger"; title: stri
   unreachable: { tone: "warning", title: "The farm service cannot be reached", icon: <CloudOff size={16} className="text-warning" /> },
   featureOff: { tone: "info", title: "Farm features are switched off", icon: <PowerOff size={16} className="text-info" /> },
   signedOut: { tone: "warning", title: "Your session has ended", icon: <LogIn size={16} className="text-warning" /> },
+  notStaff: { tone: "warning", title: "Your back office access is not active", icon: <ShieldOff size={16} className="text-warning" /> },
   refused: { tone: "danger", title: "The farm service refused this back office", icon: <KeyRound size={16} className="text-danger" /> },
 };
 
@@ -127,5 +128,15 @@ export function Choice<T extends string>({ label, value, options, onChange, disa
         );
       })}
     </div>
+  );
+}
+
+/** Why a decision is not on offer: the member's roles lack the permission channel-api checks. */
+export function NoRole({ id, what }: { id: string; what: string }) {
+  // Above the buttons in both footer layouts (a reversed column on phones, a wrapping row wider up).
+  return (
+    <p id={id} className="order-last flex basis-full items-start gap-1.5 text-[12.5px] text-text-soft sm:order-first" data-testid="farm-no-role">
+      <Lock size={13} className="mt-0.5 shrink-0" aria-hidden="true" /> Your roles do not allow {what}. Someone who decides approvals can; an administrator can change roles on Users &amp; roles.
+    </p>
   );
 }

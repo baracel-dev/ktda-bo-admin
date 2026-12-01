@@ -40,15 +40,18 @@ export function useFarm<T>(fetcher: () => Promise<T>, deps: unknown[] = []) {
   return { ...s, reload };
 }
 
-/** The signed-in staff member: `id` is who the maker / checker is (their
- *  sign-in email, compared case-insensitively by channel-api), `name` is what
- *  a farmer reads under an officer's reply. */
+/** The signed-in staff member. channel-api decides who acts (from the
+ *  session) and refuses a name in the body that is not theirs, so the pages
+ *  send only the member's own: `id` (their email) as maker / checker, and
+ *  `fullName` as the officer name when there is one (else none is sent and
+ *  channel-api fills it in). `name` is for display. `may(key)` is the staff
+ *  directory permission, the same keys channel-api checks. */
 export function useFarmActor() {
-  const { user } = useAuth();
-  // The name a farmer reads: the member's full name only, never their email (toUser falls back to it).
+  const { user, can } = useAuth();
   const full = user?.name?.trim() ?? "";
-  const name = full && !full.includes("@") && full !== "Signed in" ? full : "Extension officer";
-  return { id: user?.email || null, name };
+  // toUser falls back to the email, or "Signed in": neither is a full name.
+  const fullName = full && !full.includes("@") && full !== "Signed in" ? full : null;
+  return { id: user?.email || null, fullName, name: fullName ?? "your name on this back office", may: can };
 }
 
 /** Integer cents as "KES 12,000.00". */

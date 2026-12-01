@@ -96,6 +96,30 @@ test.describe("farm mappers", () => {
 });
 
 test.describe("farm refusals", () => {
+  const PLAIN = /^[^{}]*$/;
+  test("channel-api's staff checks, in plain words, never the code", () => {
+    const cases: [number, string, string, RegExp][] = [
+      [401, "signedOut", "signedOut", /session has ended/],
+      [403, "notStaff", "notStaff", /back office access is not active/],
+      [403, "notAllowed", "request", /roles do not allow this\. Nothing was done/],
+      [403, "actorMismatch", "request", /only be done in your own name.*Nothing was done/],
+      [503, "staffCheckUnavailable", "unreachable", /cannot check who you are.*Nothing was done/],
+      [503, "farmUnavailable", "unreachable", /could not be reached/],
+      [413, "tooLarge", "request", /too long to send/],
+    ];
+    for (const [status, code, kind, words] of cases) {
+      const e = farmErrorFrom(status, env(status, code, `raw ${code}`), false);
+      expect([e.kind, e.code], code).toEqual([kind, code]);
+      expect(e.message, code).toMatch(words);
+      expect(e.message, code).not.toContain(code);
+      expect(e.message).toMatch(PLAIN);
+    }
+    expect(sectionDown(farmErrorFrom(403, env(403, "notStaff", "x")))).toBe(true);
+    expect(sectionDown(farmErrorFrom(403, env(403, "notAllowed", "x")))).toBe(false);
+    // A write the farm service did not answer may have happened.
+    expect(farmErrorFrom(503, env(503, "farmUnavailable", "x"), true).message).toMatch(/did not confirm/);
+  });
+
   const env = (status: number, code: string, message: string) => ({ timestamp: "2026-12-02T08:00:00Z", status, error: "x", message, code });
 
   test("makerChecker 422 says a second person must approve, and that nothing was paid", () => {
@@ -135,6 +159,6 @@ test.describe("farm refusals", () => {
     expect(farmErrorFrom(409, env(409, "conflict", "Simulated lender refused")).message).not.toMatch(/simulat/i);
     expect(farmErrorFrom(404, env(404, "notFound", "Payout not found"))).toMatchObject({ kind: "notFound", message: "Payout not found" });
     expect(farmErrorFrom(400, env(400, "validation", "lossBand must be 25, 50 or 75")).message).toBe("lossBand must be 25, 50 or 75");
-    expect(farmErrorFrom(404, { code: "notAllowed", message: "Not a farm staff request." }).kind).toBe("request");
+    expect(farmErrorFrom(404, { code: "notFarmCall", message: "Not a farm staff request." }).kind).toBe("request");
   });
 });

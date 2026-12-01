@@ -134,7 +134,7 @@ export async function farmMockCall(method: "GET" | "POST", path: string, body?: 
     if (p === "/payouts") return ok(d.payouts.filter((x) => x.status === (status || "pending")));
     if (p === "/advances") return ok(d.advances.filter((a) => !status || a.status === status));
     if (p === "/collections") return ok(d.collections.filter((c) => status !== "arrears" || c.shortfallCents > 0));
-    return refuse(404, "notAllowed", "Not a farm staff path");
+    return refuse(404, "notFarmCall", "Not a farm staff path");
   }
 
   if ((m = p.match(/^\/outbreaks\/([^/]+)\/(confirm|close)$/))) {
@@ -187,7 +187,7 @@ export async function farmMockCall(method: "GET" | "POST", path: string, body?: 
     Object.assign(x, { status: "paid", checker, paidAt: new Date().toISOString() });
     return ok(x);
   }
-  return refuse(404, "notAllowed", "Not a farm staff path");
+  return refuse(404, "notFarmCall", "Not a farm staff path");
 }
 
 /** A leaf as an SVG path: a pointed oval with a midrib, at (x, y), turned by r degrees. */

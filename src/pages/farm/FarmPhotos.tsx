@@ -9,7 +9,6 @@ import { Camera, ChevronLeft, ChevronRight, ImageOff, X } from "lucide-react";
 import { Button } from "../../ui";
 import { farmApi, type PhotoOwner } from "../../lib/api.farm";
 import { SHOT_LABEL } from "../../lib/farmContract";
-import { useFarmActor } from "./farmHooks";
 
 type Loaded = { state: "loading" } | { state: "ok"; src: string } | { state: "missing" };
 
@@ -19,7 +18,7 @@ type Loaded = { state: "loading" } | { state: "ok"; src: string } | { state: "mi
  * object URLs are freed when the strip goes away (a tick later, so React's
  * development re-mount does not throw away what it is about to use again).
  */
-function usePhotoCache(actor: string | null) {
+function usePhotoCache() {
   const cache = useRef(new Map<string, Promise<string>>());
   const alive = useRef(false);
   useEffect(() => {
@@ -38,7 +37,7 @@ function usePhotoCache(actor: string | null) {
     const key = `${owner}/${id}/${index}`;
     let p = cache.current.get(key);
     if (!p) {
-      p = farmApi.photo(owner, id, index, actor);
+      p = farmApi.photo(owner, id, index);
       // A failure is not kept: opening it again asks again.
       p.catch(() => cache.current.delete(key));
       cache.current.set(key, p);
@@ -69,7 +68,7 @@ function usePhoto(get: GetPhoto, owner: PhotoOwner, id: string, index: number): 
 /** `labels` names each photo in upload order; `count` is how many there are. */
 export function FarmPhotos({ owner, id, count, labels, who }: { owner: PhotoOwner; id: string; count: number; labels: string[]; who: string }) {
   const [open, setOpen] = useState<number | null>(null);
-  const get = usePhotoCache(useFarmActor().id);
+  const get = usePhotoCache();
   const label = (i: number) => labels[i] ?? SHOT_LABEL.photo;
   useEffect(() => {
     if (open === null) return;

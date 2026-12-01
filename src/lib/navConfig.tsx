@@ -3,7 +3,7 @@ import {
   UserCheck, Inbox, ListChecks, CalendarCheck2, Activity, Radar, Wallet, ArrowLeftRight, MessageSquareWarning,
   GitCompareArrows, TriangleAlert, FileBarChart2, BookOpenCheck, Scale, CalendarClock, HandCoins, Landmark,
   FileSpreadsheet, FileSearch, ShieldAlert, FolderSearch, ShieldCheck, Siren, Settings, SlidersHorizontal, ServerCog,
-  UserCog, ScrollText, Percent, KeyRound, ToggleLeft, Building2, Route as RouteIcon, Store, Briefcase,
+  UserCog, ScrollText, Percent, KeyRound, ToggleLeft, Building2, Route as RouteIcon, Store, Briefcase, Sprout, Umbrella, Coins,
 } from "lucide-react";
 import type { ReactNode } from "react";
 import type { NavItem } from "../ui";
@@ -11,8 +11,8 @@ import { isHiddenPage } from "./hiddenPages";
 
 type NavDef = Omit<NavItem, "icon" | "badge"> & { icon: typeof LayoutDashboard };
 
-/* KTDA's navigation: four top-level items and three groups (People, Money,
-   Admin), after the prototype back office (docs/ktda). Each group lists the
+/* KTDA's navigation: four top-level items and four groups (People, Farm,
+   Money, Admin), after the prototype back office (docs/ktda). Each group lists the
    prototype's pages first, then the pages this back office already has that
    fit there. Prototype pages not built yet (Partner payments, Input
    vouchers, Custody & liquidity, Integrations) join the menu
@@ -37,6 +37,10 @@ const KTDA_NAV: NavDef[] = [
   { label: "KYC periodic review", to: "/kyc-periodic", section: "People", icon: CalendarCheck2 },
   { label: "Dynamic review", to: "/kyc-dynamic", section: "People", icon: Activity },
   { label: "Screening", to: "/screening", section: "People", icon: Radar },
+
+  { label: "Crop health", to: "/crop-health", section: "Farm", icon: Sprout },
+  { label: "Cover", to: "/cover", section: "Farm", icon: Umbrella },
+  { label: "Advances", to: "/advances", section: "Farm", icon: Coins },
 
   { label: "Transactions", to: "/token-console/transactions", section: "Money", icon: ArrowLeftRight },
   { label: "Disputes", to: "/complaints", section: "Money", icon: MessageSquareWarning },
@@ -89,6 +93,7 @@ export function navForRole(allowedPaths: string[], badges: Record<string, number
 /** Parent-menu icons, one per `section` used above. */
 export const SECTION_ICONS: Record<string, ReactNode> = {
   People: <UsersRound size={16} />,
+  Farm: <Sprout size={16} />,
   Money: <Wallet size={16} />,
   Admin: <Settings size={16} />,
 };

@@ -156,6 +156,139 @@ function omniSessionGate({ tok, omni }: Targets, tokAgent: HttpAgent | HttpsAgen
   };
 }
 
+/* The farm staff API gateway, the dev twin of nginx's /admin/farm/ location
+   (deploy/nginx/ktda-bo-admin.conf): /admin/farm/<path> -> channel-api's
+   /api/backoffice/farm/<path> at FARM_API_TARGET (default
+   http://127.0.0.1:5331, a channel-api on this machine). Like nginx it lets
+   through only the calls the Farm pages make (CONTRACT.md §10), only for a
+   caller with a live engine session (the /omni gate's check above), drops
+   every browser header but Accept, Content-Type, Idempotency-Key and a
+   well-formed X-User-Id, and adds channel-api's service token itself from
+   KTDA_SERVICE_TOKEN (environment or an untracked .env.local; not VITE_, so
+   it never reaches the browser). Without the token or TOK_TARGET every farm
+   call answers 503 farmNotConfigured, and the Farm pages say so.
+
+   Unlike nginx it knows who the session belongs to, so the actor is the
+   session's: X-User-Id is set from it, and a maker or checker in the body
+   that is not the signed-in member is refused (403 actorMismatch). */
+const UUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+const FARM_CALLS: [method: string, path: RegExp][] = [
+  ["GET", /^\/outbreaks$/],
+  ["POST", new RegExp(`^/outbreaks/${UUID}/(confirm|close)$`)],
+  ["GET", /^\/cases$/],
+  ["POST", new RegExp(`^/cases/${UUID}/reply$`)],
+  ["GET", new RegExp(`^/cases/${UUID}/photos/[0-9]{1,2}$`)],
+  ["GET", /^\/cover\/(policies|claims)$/],
+  ["GET", new RegExp(`^/cover/claims/${UUID}/photos/[0-9]{1,2}$`)],
+  ["POST", new RegExp(`^/cover/claims/${UUID}/decide$`)],
+  ["GET", /^\/payouts$/],
+  ["POST", new RegExp(`^/payouts/${UUID}/approve$`)],
+  ["GET", /^\/(advances|collections)$/],
+];
+const FARM_ACTOR = /^staff:[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}$/;
+const FARM_BODY_MAX = 64 * 1024;
+
+type Farm = { target: string; token: string | null };
+
+function farmFor(mode: string): Farm {
+  // Server-side only, like TOK_TARGET: none of these reach the browser.
+  const env = loadEnv(mode, process.cwd(), ["FARM_API_TARGET", "KTDA_SERVICE_TOKEN"]);
+  return { target: env.FARM_API_TARGET?.trim() || "http://127.0.0.1:5331", token: env.KTDA_SERVICE_TOKEN?.trim() || null };
+}
+
+/** The request body, up to `max` bytes; past that it rejects. */
+function readBody(req: IncomingMessage, max: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (c: Buffer) => {
+      size += c.length;
+      if (size > max) return reject(new Error("too large"));
+      chunks.push(c);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
+function farmGateway({ tok }: Targets, tokAgent: HttpAgent | HttpsAgent | null, farm: Farm): Plugin {
+  return {
+    name: "farm-gateway",
+    configureServer(server) {
+      if (!farm.token) server.config.logger.warn("Dev proxy: KTDA_SERVICE_TOKEN not set; the Farm pages will say the farm service is not connected (or build with VITE_FARM_BASE=mock).");
+      const agent = pool(farm.target);
+      server.middlewares.use(async (req, res, next) => {
+        if (!req.url?.startsWith("/admin/farm/")) return next();
+        const answer = (status: number, body: Record<string, string>) => {
+          res.statusCode = status;
+          res.setHeader("content-type", "application/json");
+          res.setHeader("cache-control", "no-store");
+          res.end(JSON.stringify(body));
+        };
+        const url = new URL(req.url, "http://dev.local");
+        const path = url.pathname.slice("/admin/farm".length);
+        const method = req.method ?? "GET";
+        const allowed = FARM_CALLS.some(([m, re]) => m === method && re.test(path)) && (url.search === "" || /^\?status=[a-z]{1,16}$/.test(url.search));
+        if (!allowed) return answer(404, { code: "notAllowed", message: "Not a farm staff request." });
+        if (!farm.token) return answer(503, { code: "farmNotConfigured", message: "The dev proxy has no channel-api service token. Set KTDA_SERVICE_TOKEN (environment or .env.local) and restart the dev server." });
+        if (!tok || !tokAgent) return answer(503, { code: "farmNotConfigured", message: "The dev proxy checks the engine session before any farm call. Set TOK_TARGET and restart the dev server." });
+        let body: Buffer;
+        try {
+          body = await readBody(req, FARM_BODY_MAX);
+        } catch {
+          return answer(413, { code: "tooLarge", message: "Farm requests are small JSON bodies." });
+        }
+        const session = await engineSession(tok, tokAgent, req.headers.cookie);
+        if (session === null) return answer(503, { message: "The engine cannot be reached to check the session. Please try again shortly." });
+        if (!session) return answer(401, { code: "signedOut", message: "Sign in to the back office first." });
+
+        // The two-person rule compares names in the body: they must be the session's own.
+        if (method === "POST" && body.length) {
+          let named: Record<string, unknown> = {};
+          try {
+            named = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
+          } catch {
+            return answer(400, { code: "validation", message: "Farm requests are JSON." });
+          }
+          for (const k of ["maker", "checker"]) {
+            const v = named[k];
+            if (v !== undefined && (typeof v !== "string" || !session.email || v.trim().toLowerCase() !== session.email.toLowerCase())) {
+              return answer(403, { code: "actorMismatch", message: `The ${k} must be you, the signed-in staff member. Nothing was done.` });
+            }
+          }
+        }
+        const headers: Record<string, string> = { authorization: `Bearer ${farm.token}` };
+        for (const h of ["accept", "content-type", "idempotency-key"]) {
+          const v = req.headers[h];
+          if (typeof v === "string" && v) headers[h] = v;
+        }
+        const actor = session.email ? `staff:${session.email}` : "";
+        if (FARM_ACTOR.test(actor)) headers["x-user-id"] = actor;
+        if (body.length) headers["content-length"] = String(body.length);
+        const target = new URL(`/api/backoffice/farm${path}${url.search}`, farm.target);
+        const send = target.protocol === "https:" ? httpsRequest : httpRequest;
+        // TLS is verified: the bearer is channel-api's service token, which opens more than the farm API.
+        const up = send(target, { method, agent, headers, timeout: 60_000 }, (r: IncomingMessage) => {
+          res.statusCode = r.statusCode ?? 502;
+          const type = r.headers["content-type"];
+          if (type) res.setHeader("content-type", type);
+          res.setHeader("cache-control", "no-store");
+          res.setHeader("x-content-type-options", "nosniff");
+          r.pipe(res);
+        });
+        up.on("timeout", () => up.destroy(new Error("timeout")));
+        up.on("error", () => {
+          if (res.headersSent) return void res.destroy();
+          res.statusCode = 502;
+          res.setHeader("content-type", "text/plain");
+          res.end("The farm service (FARM_API_TARGET) cannot be reached.");
+        });
+        up.end(body);
+      });
+    },
+  };
+}
+
 function proxyFor({ tok: TOK_TARGET, omni: OMNI_TARGET, institution }: Targets, tokAgent: HttpAgent | HttpsAgent | null): Record<string, ProxyOptions> {
   const proxy: Record<string, ProxyOptions> = {};
   if (TOK_TARGET && tokAgent) {
@@ -207,6 +340,7 @@ function proxyFor({ tok: TOK_TARGET, omni: OMNI_TARGET, institution }: Targets, 
 export default defineConfig(({ mode }) => {
   const targets = targetsFor(mode);
   const tokAgent = targets.tok ? pool(targets.tok) : null;
+  const farm = farmFor(mode);
   return {
     // Where the app is served. "/" in dev and on Cloudflare Pages (its own
     // origin); on the UAT EC2 box it is served under a path prefix behind the
@@ -214,7 +348,7 @@ export default defineConfig(({ mode }) => {
     // URL carries it. React Router reads the same value (import.meta.env.BASE_URL)
     // for its basename — see src/main.tsx.
     base: process.env.VITE_BASE || "/",
-    plugins: [react(), tailwindcss(), unsetTargets(targets), omniSessionGate(targets, tokAgent)],
+    plugins: [react(), tailwindcss(), unsetTargets(targets), omniSessionGate(targets, tokAgent), farmGateway(targets, tokAgent, farm)],
     // A second server from this tree (the Playwright one) sets its own, so
     // its dependency re-optimizing never deletes a running server's cache.
     cacheDir: process.env.BO_ADMIN_VITE_CACHE_DIR?.trim() || "node_modules/.vite",

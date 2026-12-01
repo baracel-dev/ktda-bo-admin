@@ -14,6 +14,7 @@ Public URL: **https://ktda-apps-lb-1116460916.us-east-1.elb.amazonaws.com/admin/
 |---|---|
 | `/admin/tok/*` | the accounting engine, `127.0.0.1:8086/api/*` (sign-in, session, live data) |
 | `/admin/omni/*` | omnichannel's staff endpoints, `127.0.0.1:8087/*` |
+| `/admin/farm/*` | channel-api's farm staff API, `127.0.0.1:5331/api/backoffice/farm/*` (signed-in staff only; see "Farm staff API") |
 | anything else under `/admin/` | the app (`/var/www/ktda-bo-admin`, falling back to `index.html`) |
 | `/` | a `200 ok` health stub for the ALB target group |
 
@@ -52,6 +53,82 @@ back office refuses a larger file before sending it.)
 > omnichannel profile with real staff tokens (the Cloudflare `functions/omni`
 > proxy and the dev proxy already derive the subject from the verified engine
 > session and ignore `X-Operator-Subject`).
+
+## Farm staff API (Crop health, Cover, Advances)
+
+The Farm pages call `/admin/farm/<path>`, which nginx forwards to channel-api's
+`/api/backoffice/farm/<path>` on `127.0.0.1:5331` (ktda
+`docs/nawiri-farm-features/CONTRACT.md` §10). channel-api answers those only to
+its service role, the `KTDA_SERVICE_TOKEN` bearer, and the browser must never
+hold that token, so the `/admin/farm/` location is a gateway:
+
+- **Only the calls the pages make.** The `$ktda_bo_farm_allowed` map lists each
+  method and path (ids must be UUIDs, photo indexes small numbers) and the only
+  query is `?status=<word>`. Anything else is a JSON 404
+  (`{"code":"notAllowed"}`) that never reaches channel-api.
+- **Only for a live back-office session.** `auth_request` asks the engine's
+  `GET /api/auth/me` (the check `functions/omni`'s `signedIn()` makes) with the
+  caller's cookie and no other header. No session is a JSON 401
+  (`{"code":"signedOut"}`); the engine down is a 500, never a pass.
+- **The token is added here.** Every browser header is dropped
+  (`proxy_pass_request_headers off`), `Authorization` and `Cookie` included;
+  only `Accept`, `Content-Type`, `Idempotency-Key` and a well-formed
+  `X-User-Id` (`staff:<email>`, for channel-api's audit) go on. `Authorization:
+  Bearer <token>` comes from `/etc/nginx/ktda-bo-farm-token.conf`.
+- **Small and uncached.** JSON bodies only (`client_max_body_size 64k`);
+  every answer, photos included, goes back `Cache-Control: no-store` and
+  `X-Content-Type-Options: nosniff`.
+
+`provision-ktda-bo-admin.sh` writes `/etc/nginx/ktda-bo-farm-token.conf`
+(owner root, mode 600, SELinux-labelled) from `KTDA_SERVICE_TOKEN` in
+channel-api's `/home/ec2-user/ktda-channel-api/app.env` (override with
+`CHANNEL_ENV=`). It never prints the token, refuses an `app.env` that is not
+root-owned with mode 600 or 400, refuses channel-api's development token, and
+refuses a token with characters an nginx string cannot carry safely; a
+refusal still writes the 503 include (so nginx keeps loading) and then stops the
+deploy. The include is written before the site config that includes it. When
+channel-api is not on the box the include answers `503 farmNotConfigured`, and
+the Farm pages say the farm service is not connected; the rest of the back
+office is unaffected. **Re-run the provisioning (or a deploy) after
+channel-api's service token changes.**
+
+Who decided what, and how far to trust it (UAT only): the Farm pages name the
+signed-in staff member as the maker (hail claim), checker (payout) or officer
+(case reply) in the request body, and channel-api refuses a payout's checker
+who is its maker (`422 makerChecker`). But nginx cannot read who the engine
+session belongs to, so on the box:
+
+- **any active engine account gets through the gate** (the engine's
+  `/api/auth/me` checks no role), and the Farm pages have no page key of their
+  own in the staff directory yet; and
+- **one signed-in member who edits a request can name any maker or checker**,
+  so channel-api's string comparison does not stop one person acting as two.
+  The page itself never offers it (a member's own payout shows "You made this
+  payout"), but the server-side rule is only as strong as that.
+
+The dev gateway (`vite.config.ts`) already binds the actor to the session: it
+sets `X-User-Id` from it and refuses a body whose `maker` or `checker` is not
+the signed-in member (`403 actorMismatch`). Before real money moves, the box
+needs the same: a staff identity on channel-api (ktda OPERATIONS.md §7), or a
+gateway that reads the session, plus farm permission keys in the staff
+directory. With the simulated insurer and lender off on UAT (no
+`KTDA_DEMO_SEED`), channel-api refuses to pay any payout anyway (`409
+coverClosed`, shown to staff as "The partner insurer is not live on this server
+yet").
+
+Check it after a deploy, on the box:
+
+```
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8185/admin/farm/payouts   # 401: no session
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8185/admin/farm/nope      # 404: not a farm call
+sudo stat -c '%a %U' /etc/nginx/ktda-bo-farm-token.conf                              # 600 root
+```
+
+In development the Vite dev server is the gateway (`vite.config.ts`): set
+`KTDA_SERVICE_TOKEN` (and `FARM_API_TARGET` when channel-api is not on
+`http://127.0.0.1:5331`) in the environment or an untracked `.env.local`, with
+`TOK_TARGET` for the session check. Building or running with
+`VITE_FARM_BASE=mock` puts the Farm pages on the in-browser demo instead.
 
 ## Deploy
 
@@ -110,13 +187,15 @@ aws elbv2 create-rule --region us-east-1 --listener-arn "$L443" --priority 50 \
 Installs nginx if missing, installs `nginx/ktda-bo-admin.conf`, creates
 `/var/www/ktda-bo-admin` and labels it for SELinux, allows nginx to listen on
 `:8185` (`http_port_t`) and to make outbound connections
-(`httpd_can_network_connect`, without which the proxies 502), opens `:8185` in
+(`httpd_can_network_connect`, without which the proxies 502), writes the farm
+gateway's root-only token include (see "Farm staff API"), opens `:8185` in
 firewalld if it is running, then `nginx -t` and enables nginx. It shares the
 `/tmp/ktda-provision.lock` flock with the stub apps' provisioning so concurrent
 deploys don't race on the SELinux policy store.
 
 ## Prerequisites
 
-The engine (`8086`) and omnichannel (`8087`) running on the box — both already
+The engine (`8086`) and omnichannel (`8087`) running on the box, and channel-api
+(`5331`, ktda `deploy/provision-channel-api.sh`) for the Farm pages — both already
 front the `tokenization-engine-lb` / `tokenization-omnichannel-lb` target groups
 and report healthy. If the engine is down the app loads but calls return 502.

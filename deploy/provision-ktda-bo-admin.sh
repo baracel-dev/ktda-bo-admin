@@ -13,6 +13,9 @@ PORT=8185
 WEBROOT=/var/www/ktda-bo-admin
 SITE_CONF_SRC=/tmp/ktda-bo-admin.conf
 SITE_CONF_DST=/etc/nginx/conf.d/ktda-bo-admin.conf
+# The farm gateway's token include (see below) and where it is read from.
+FARM_TOKEN_CONF=/etc/nginx/ktda-bo-farm-token.conf
+CHANNEL_ENV=${CHANNEL_ENV:-/home/ec2-user/ktda-channel-api/app.env}
 
 # Serialize provisioning against the KTDA stub apps' deploys: semanage (the
 # SELinux policy store) takes a global lock and racing calls fail. flock makes
@@ -22,6 +25,58 @@ flock 9
 
 echo "==> Ensuring nginx is installed"
 rpm -q nginx >/dev/null 2>&1 || sudo dnf install -y nginx
+
+echo "==> Writing the farm gateway's service token include ($FARM_TOKEN_CONF; never printed)"
+# /admin/farm/ (nginx/ktda-bo-admin.conf) adds channel-api's service token so
+# the browser never holds it. The token is channel-api's own KTDA_SERVICE_TOKEN,
+# read from its app.env (provision-channel-api.sh writes it there, owned by
+# root, mode 600). That file must still be root-only, or this refuses, as
+# provision-channel-api.sh refuses a loose Claude key. Without channel-api on
+# this box the include answers 503 farmNotConfigured, so the rest of the back
+# office deploys as before. Re-run this after channel-api's token changes.
+# Written before the site config is installed, and always written (a refusal
+# writes the 503 include, then stops the deploy): the site config includes it,
+# so a missing file would fail nginx -t and every reload on the box.
+farm_token=""
+farm_refused=""
+if sudo test -s "$CHANNEL_ENV"; then
+    mode=$(sudo stat -c '%a %U' "$CHANNEL_ENV" 2>/dev/null || echo "?")
+    case "$mode" in
+        "600 root"|"400 root") ;;
+        *) farm_refused="$CHANNEL_ENV must be owned by root with mode 600 (is: $mode)" ;;
+    esac
+    # Read through sudo (the file is root-only); the value stays in this shell, never in argv or the log.
+    [ -z "$farm_refused" ] && farm_token=$(sudo sed -nE 's/^KTDA_SERVICE_TOKEN=//p' "$CHANNEL_ENV" | tail -n 1 | tr -d '[:space:]')
+fi
+case "$farm_token" in
+    "") [ -z "$farm_refused" ] && echo "WARN: no KTDA_SERVICE_TOKEN in $CHANNEL_ENV: the Farm pages will say the farm service is not connected" ;;
+    dev-service-token-change-me) farm_refused="channel-api has its development service token"; farm_token="" ;;
+esac
+# Goes into an nginx directive: only token characters, so it cannot end the string or add a directive.
+# (Length checked apart: some regex engines cap a {m,n} repeat at 255.)
+if [ -n "$farm_token" ] && { ! [[ "$farm_token" =~ ^[A-Za-z0-9._~+/=-]+$ ]] || [ "${#farm_token}" -lt 16 ] || [ "${#farm_token}" -gt 512 ]; }; then
+    farm_refused="channel-api's KTDA_SERVICE_TOKEN is not 16-512 token characters, so an nginx include cannot carry it safely"; farm_token=""
+fi
+if [ -n "$farm_token" ]; then
+    farm_include="proxy_set_header Authorization \"Bearer ${farm_token}\";"
+else
+    farm_include='proxy_set_header Authorization ""; return 503 '"'"'{"code":"farmNotConfigured","message":"The farm service is not connected to this back office yet: channel-api has no service token on this server."}\n'"'"';'
+fi
+farm_tmp=$(sudo mktemp /etc/nginx/.ktda-bo-farm-token.XXXXXX)
+# printf is a shell builtin: the token is never a process argument.
+printf '# Written by provision-ktda-bo-admin.sh. Root-only: it holds a secret.\n%s\n' "$farm_include" | sudo tee "$farm_tmp" >/dev/null
+sudo chown root:root "$farm_tmp"
+sudo chmod 600 "$farm_tmp"
+sudo mv -f "$farm_tmp" "$FARM_TOKEN_CONF"
+command -v restorecon >/dev/null 2>&1 && sudo restorecon "$FARM_TOKEN_CONF"
+mode=$(sudo stat -c '%a %U' "$FARM_TOKEN_CONF")
+[ "$mode" = "600 root" ] || { echo "ERROR: $FARM_TOKEN_CONF must be owned by root with mode 600 (is: $mode)"; exit 1; }
+unset farm_token farm_include
+if [ -n "$farm_refused" ]; then
+    echo "ERROR: $farm_refused. The farm gateway answers 503 farmNotConfigured until this is fixed; the deploy stops here."
+    exit 1
+fi
+echo "    farm gateway include written (root, 600)"
 
 echo "==> Installing site config ($SITE_CONF_DST)"
 sudo install -m 0644 "$SITE_CONF_SRC" "$SITE_CONF_DST"

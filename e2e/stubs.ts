@@ -21,6 +21,8 @@ export const envelope = (status: number, message: string, code?: string, field?:
 export async function signIn(page: Page) {
   await page.route(/\/tok\//, (route) => json(route, []));
   await page.route(/\/omni\//, (route) => json(route, { message: "Not stubbed" }, 404));
+  // The farm gateway (dev proxy -> a local channel-api): never reached from a test.
+  await page.route(/\/admin\/farm\//, (route) => json(route, { code: "notAllowed", message: "Not stubbed" }, 404));
   await page.route(/\/tok\/auth\/me$/, (route) => json(route, { email: STAFF.email, fullName: STAFF.fullName, roles: ["ADMIN"], admin: true }));
 }
 

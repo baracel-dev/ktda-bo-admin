@@ -33,7 +33,7 @@ test.describe("signed in", () => {
     await expect(page.locator("body")).not.toContainText(/Investcent|Capital Markets Authority/);
   });
 
-  test("the menu is four items and three groups: People, Money, Admin", async ({ page }) => {
+  test("the menu is four items and four groups: People, Farm, Money, Admin", async ({ page }) => {
     const menu = nav(page);
     await expect(menu.getByRole("link", { name: "Dashboard", exact: true })).toHaveAttribute("href", "/");
     await expect(menu.getByRole("link", { name: "Payment runs", exact: true })).toHaveAttribute("href", "/bulk/payments");
@@ -46,6 +46,11 @@ test.describe("signed in", () => {
     await expect(menu.getByRole("link", { name: "Customer approvals", exact: true })).toHaveAttribute("href", "/token-console/customer-approvals");
     await expect(menu.getByRole("link", { name: "Messages", exact: true })).toHaveAttribute("href", "/campaigns");
     await expect(menu.getByRole("link", { name: "Bulk onboarding", exact: true })).toHaveAttribute("href", "/bulk/onboarding");
+
+    await menu.getByRole("button", { name: "Farm", exact: true }).click();
+    for (const [label, href] of [["Crop health", "/crop-health"], ["Cover", "/cover"], ["Advances", "/advances"]]) {
+      await expect(menu.getByRole("link", { name: label, exact: true })).toHaveAttribute("href", href);
+    }
 
     await menu.getByRole("button", { name: "Money", exact: true }).click();
     await expect(menu.getByRole("link", { name: "Transactions", exact: true })).toHaveAttribute("href", "/token-console/transactions");

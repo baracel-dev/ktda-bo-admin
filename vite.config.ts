@@ -104,12 +104,18 @@ function unsetTargets({ tok, omni, institution }: Targets): Plugin {
    that session, never from the browser. */
 type Session = { email: string | null } | false | null;
 
-function engineSession(tok: string, agent: HttpAgent | HttpsAgent, cookie: string | undefined): Promise<Session> {
+/** "JSESSIONID=<value>" from a Cookie header (the first one, as nginx's $cookie_JSESSIONID), or null. */
+function engineCookie(cookie: string | undefined): string | null {
+  const m = /(?:^|;\s*)JSESSIONID=([^;]*)/.exec(cookie ?? "");
+  return m && m[1] ? `JSESSIONID=${m[1]}` : null;
+}
+
+function engineSession(tok: string, agent: HttpAgent | HttpsAgent, cookie: string | undefined, verifyTls = false): Promise<Session> {
   if (!cookie) return Promise.resolve(false);
   const url = new URL("/api/auth/me", tok);
   const send = url.protocol === "https:" ? httpsRequest : httpRequest;
   return new Promise((resolve) => {
-    const req = send(url, { method: "GET", agent, headers: { cookie, accept: "application/json" }, rejectUnauthorized: false, timeout: 15000 }, (res: IncomingMessage) => {
+    const req = send(url, { method: "GET", agent, headers: { cookie, accept: "application/json" }, rejectUnauthorized: verifyTls, timeout: 15000 }, (res: IncomingMessage) => {
       let body = "";
       res.setEncoding("utf8");
       res.on("data", (c: string) => { body += c; });
@@ -151,6 +157,146 @@ function omniSessionGate({ tok, omni }: Targets, tokAgent: HttpAgent | HttpsAgen
         delete req.headers["x-dev-subject"];
         if (session.email) req.headers["x-dev-subject"] = `staff:${session.email}`;
         next();
+      });
+    },
+  };
+}
+
+/* The farm staff API gateway, the dev twin of nginx's /admin/farm/ location
+   (deploy/nginx/ktda-bo-admin.conf): /admin/farm/<path> -> channel-api's
+   /api/backoffice/farm/<path> at FARM_API_TARGET (default
+   http://127.0.0.1:5331, a channel-api on this machine). Like nginx it lets
+   through only the calls the Farm pages make (CONTRACT.md §10), checks first
+   that the caller holds a live engine session (the /omni gate's check above),
+   drops every browser header but Accept, Content-Type and Idempotency-Key,
+   forwards the browser's Cookie as X-Staff-Cookie, and adds channel-api's
+   FARM_STAFF_TOKEN itself (environment or an untracked .env.local; not VITE_,
+   so it never reaches the browser). KTDA_SERVICE_TOKEN is used only when
+   FARM_STAFF_TOKEN is unset, with a warning: it opens far more of channel-api.
+   Without a token or TOK_TARGET every farm call answers 503
+   farmNotConfigured, and the Farm pages say so.
+
+   Who acts is channel-api's to say: it reads the session from X-Staff-Cookie,
+   checks the staff directory's permissions, and refuses a maker, checker or
+   officer name in the body that is not the member's own. This gateway does
+   not repeat those checks (one rule, in one place). The session check here
+   verifies TLS unless FARM_DEV_INSECURE_TLS=1 (a self-signed test engine). */
+const UUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+const FARM_CALLS: [method: string, path: RegExp][] = [
+  ["GET", /^\/outbreaks$/],
+  ["POST", new RegExp(`^/outbreaks/${UUID}/(confirm|close)$`)],
+  ["GET", /^\/cases$/],
+  ["POST", new RegExp(`^/cases/${UUID}/reply$`)],
+  ["GET", new RegExp(`^/cases/${UUID}/photos/[0-9]{1,2}$`)],
+  ["GET", /^\/cover\/(policies|claims)$/],
+  ["GET", new RegExp(`^/cover/claims/${UUID}/photos/[0-9]{1,2}$`)],
+  ["POST", new RegExp(`^/cover/claims/${UUID}/decide$`)],
+  ["GET", /^\/payouts$/],
+  ["POST", new RegExp(`^/payouts/${UUID}/approve$`)],
+  ["GET", /^\/(advances|collections)$/],
+];
+const FARM_BODY_MAX = 64 * 1024;
+
+type Farm = { target: string; token: string | null; sharedToken: boolean; insecureTls: boolean };
+
+function farmFor(mode: string): Farm {
+  // Server-side only, like TOK_TARGET: none of these reach the browser.
+  const env = loadEnv(mode, process.cwd(), ["FARM_API_TARGET", "FARM_STAFF_TOKEN", "KTDA_SERVICE_TOKEN", "FARM_DEV_INSECURE_TLS"]);
+  const farmToken = env.FARM_STAFF_TOKEN?.trim() || null;
+  const shared = env.KTDA_SERVICE_TOKEN?.trim() || null;
+  return {
+    target: env.FARM_API_TARGET?.trim() || "http://127.0.0.1:5331",
+    token: farmToken ?? shared,
+    sharedToken: !farmToken && !!shared,
+    insecureTls: env.FARM_DEV_INSECURE_TLS?.trim() === "1",
+  };
+}
+
+/** The request body, up to `max` bytes; past that it rejects. */
+function readBody(req: IncomingMessage, max: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (c: Buffer) => {
+      size += c.length;
+      if (size > max) return reject(new Error("too large"));
+      chunks.push(c);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
+function farmGateway({ tok }: Targets, tokAgent: HttpAgent | HttpsAgent | null, farm: Farm): Plugin {
+  return {
+    name: "farm-gateway",
+    configureServer(server) {
+      if (!farm.token) server.config.logger.warn("Dev proxy: FARM_STAFF_TOKEN not set; the Farm pages will say the farm service is not connected (or run with VITE_FARM_BASE=mock).");
+      if (farm.sharedToken) server.config.logger.warn("Dev proxy: FARM_STAFF_TOKEN not set, so the farm gateway carries KTDA_SERVICE_TOKEN, which opens far more of channel-api than the farm pages. Set FARM_STAFF_TOKEN.");
+      if (farm.insecureTls) server.config.logger.warn("Dev proxy: FARM_DEV_INSECURE_TLS=1: the farm gateway's session check does not verify the engine's TLS certificate.");
+      const agent = pool(farm.target);
+      server.middlewares.use(async (req, res, next) => {
+        if (!req.url?.startsWith("/admin/farm/")) return next();
+        const answer = (status: number, body: Record<string, string>) => {
+          res.statusCode = status;
+          res.setHeader("content-type", "application/json");
+          res.setHeader("cache-control", "no-store");
+          res.end(JSON.stringify(body));
+        };
+        const url = new URL(req.url, "http://dev.local");
+        const path = url.pathname.slice("/admin/farm".length);
+        const method = req.method ?? "GET";
+        const allowed = FARM_CALLS.some(([m, re]) => m === method && re.test(path)) && (url.search === "" || /^\?status=[a-z]{1,16}$/.test(url.search));
+        if (!allowed) return answer(404, { code: "notFarmCall", message: "Not a farm staff request." });
+        if (!farm.token) return answer(503, { code: "farmNotConfigured", message: "The dev proxy has no channel-api farm staff token. Set FARM_STAFF_TOKEN (environment or .env.local) and restart the dev server." });
+        if (!tok || !tokAgent) return answer(503, { code: "farmNotConfigured", message: "The dev proxy checks the engine session before any farm call. Set TOK_TARGET and restart the dev server." });
+        let body: Buffer;
+        try {
+          body = await readBody(req, FARM_BODY_MAX);
+        } catch {
+          return answer(413, { code: "tooLarge", message: "Farm requests are small JSON bodies." });
+        }
+        // JSON objects only: what channel-api reads (a null, an array or a bare value never reaches it).
+        if (method === "POST") {
+          let parsed: unknown = undefined;
+          try {
+            parsed = body.length ? JSON.parse(body.toString("utf8")) : undefined;
+          } catch {
+            parsed = undefined;
+          }
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return answer(400, { code: "validation", message: "Farm requests are JSON objects." });
+        }
+        const session = await engineSession(tok, tokAgent, engineCookie(req.headers.cookie) ?? undefined, !farm.insecureTls);
+        if (session === null) return answer(503, { code: "staffCheckUnavailable", message: "The engine cannot be reached to check the session. Nothing was done." });
+        if (!session) return answer(401, { code: "signedOut", message: "Sign in to the back office first." });
+
+        const headers: Record<string, string> = { authorization: `Bearer ${farm.token}` };
+        for (const h of ["accept", "content-type", "idempotency-key"]) {
+          const v = req.headers[h];
+          if (typeof v === "string" && v) headers[h] = v;
+        }
+        // channel-api reads who the member is from their engine session, not from anything the browser states.
+        // The engine's session cookie alone, as nginx sends it: never the host's other cookies.
+        const jsession = engineCookie(req.headers.cookie);
+        if (jsession) headers["x-staff-cookie"] = jsession;
+        if (body.length) headers["content-length"] = String(body.length);
+        const target = new URL(`/api/backoffice/farm${path}${url.search}`, farm.target);
+        const send = target.protocol === "https:" ? httpsRequest : httpRequest;
+        // TLS is verified: the bearer is a channel-api credential.
+        const up = send(target, { method, agent, headers, timeout: 60_000 }, (r: IncomingMessage) => {
+          res.statusCode = r.statusCode ?? 502;
+          const type = r.headers["content-type"];
+          if (type) res.setHeader("content-type", type);
+          res.setHeader("cache-control", "no-store");
+          res.setHeader("x-content-type-options", "nosniff");
+          r.pipe(res);
+        });
+        up.on("timeout", () => up.destroy(new Error("timeout")));
+        up.on("error", () => {
+          if (res.headersSent) return void res.destroy();
+          answer(503, { code: "farmUnavailable", message: "The farm service (FARM_API_TARGET) cannot be reached." });
+        });
+        up.end(body);
       });
     },
   };
@@ -207,6 +353,7 @@ function proxyFor({ tok: TOK_TARGET, omni: OMNI_TARGET, institution }: Targets, 
 export default defineConfig(({ mode }) => {
   const targets = targetsFor(mode);
   const tokAgent = targets.tok ? pool(targets.tok) : null;
+  const farm = farmFor(mode);
   return {
     // Where the app is served. "/" in dev and on Cloudflare Pages (its own
     // origin); on the UAT EC2 box it is served under a path prefix behind the
@@ -214,7 +361,7 @@ export default defineConfig(({ mode }) => {
     // URL carries it. React Router reads the same value (import.meta.env.BASE_URL)
     // for its basename — see src/main.tsx.
     base: process.env.VITE_BASE || "/",
-    plugins: [react(), tailwindcss(), unsetTargets(targets), omniSessionGate(targets, tokAgent)],
+    plugins: [react(), tailwindcss(), unsetTargets(targets), omniSessionGate(targets, tokAgent), farmGateway(targets, tokAgent, farm)],
     // A second server from this tree (the Playwright one) sets its own, so
     // its dependency re-optimizing never deletes a running server's cache.
     cacheDir: process.env.BO_ADMIN_VITE_CACHE_DIR?.trim() || "node_modules/.vite",

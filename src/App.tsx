@@ -52,6 +52,9 @@ const FarmerDetail = lazy(() => import("./pages/ktda/FarmerDetail"));
 const Merchants = lazy(() => import("./pages/ktda/Merchants"));
 const MerchantDetail = lazy(() => import("./pages/ktda/MerchantDetail"));
 const Agents = lazy(() => import("./pages/ktda/Agents"));
+const CropHealth = lazy(() => import("./pages/farm/CropHealth"));
+const FarmCover = lazy(() => import("./pages/farm/Cover"));
+const FarmAdvances = lazy(() => import("./pages/farm/Advances"));
 const TokenConsolePolicies = lazy(() => import("./pages/tokenconsole/Policies"));
 const TokenConsoleCompliance = lazy(() => import("./pages/tokenconsole/Compliance"));
 const TokenConsoleChanges = lazy(() => import("./pages/tokenconsole/Changes"));
@@ -117,6 +120,10 @@ function AppRoutes() {
       <Route path="/merchants" element={<ProtectedRoute><Merchants /></ProtectedRoute>} />
       <Route path="/merchants/:id" element={<ProtectedRoute><MerchantDetail /></ProtectedRoute>} />
       <Route path="/agents" element={<ProtectedRoute><Agents /></ProtectedRoute>} />
+      {/* Farm (channel-api's farm staff API). Not under /farm: on the box /admin/farm/ is that API's gateway. */}
+      <Route path="/crop-health" element={<ProtectedRoute><CropHealth /></ProtectedRoute>} />
+      <Route path="/cover" element={<ProtectedRoute><FarmCover /></ProtectedRoute>} />
+      <Route path="/advances" element={<ProtectedRoute><FarmAdvances /></ProtectedRoute>} />
       <Route path="/token-console/runs" element={<ProtectedRoute><TokenConsoleRuns /></ProtectedRoute>} />
       <Route path="/token-console/policies" element={<ProtectedRoute><TokenConsolePolicies /></ProtectedRoute>} />
       <Route path="/token-console/compliance" element={<ProtectedRoute><TokenConsoleCompliance /></ProtectedRoute>} />

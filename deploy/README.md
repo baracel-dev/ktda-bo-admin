@@ -86,8 +86,8 @@ the actions a member's keys do not allow, with the reason.
   channel-api (JSON 401 `signedOut`).
 - **The session goes on, the token is added.** Every browser header is dropped
   (`proxy_pass_request_headers off`), `Authorization` included; only `Accept`,
-  `Content-Type` and `Idempotency-Key` go on, the browser's `Cookie` goes as
-  `X-Staff-Cookie`, and `Authorization: Bearer <FARM_STAFF_TOKEN>` comes from
+  `Content-Type` and `Idempotency-Key` go on, the engine's `JSESSIONID` cookie alone
+  (never the host's other cookies) goes as `X-Staff-Cookie` and to the session check, and `Authorization: Bearer <FARM_STAFF_TOKEN>` comes from
   `/etc/nginx/ktda-bo-farm-token.conf`. `FARM_STAFF_TOKEN` opens
   `/api/backoffice/farm/**` and nothing else; the gateway never carries
   channel-api's `KTDA_SERVICE_TOKEN`.

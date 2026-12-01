@@ -195,3 +195,11 @@ test("channel-api down: a JSON 503 farmUnavailable", async () => {
   expect(await res.json()).toMatchObject({ code: "farmUnavailable" });
   await start({ TOK_TARGET: tok, FARM_API_TARGET: ch, FARM_STAFF_TOKEN: TOKEN, KTDA_SERVICE_TOKEN: SHARED });
 });
+
+test("only the engine's JSESSIONID goes on as X-Staff-Cookie, never the host's other cookies", async () => {
+  const before = channelSeen.length;
+  const res = await call("/admin/farm/outbreaks?status=open", { headers: { cookie: `investor_session=inv-ab12; ${GOOD}; theme=dark`, accept: "application/json" } });
+  expect(res.status).toBe(200);
+  expect(channelSeen).toHaveLength(before + 1);
+  expect(channelSeen[before].headers["x-staff-cookie"]).toBe(GOOD);
+});

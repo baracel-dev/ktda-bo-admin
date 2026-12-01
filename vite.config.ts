@@ -104,6 +104,12 @@ function unsetTargets({ tok, omni, institution }: Targets): Plugin {
    that session, never from the browser. */
 type Session = { email: string | null } | false | null;
 
+/** "JSESSIONID=<value>" from a Cookie header (the first one, as nginx's $cookie_JSESSIONID), or null. */
+function engineCookie(cookie: string | undefined): string | null {
+  const m = /(?:^|;\s*)JSESSIONID=([^;]*)/.exec(cookie ?? "");
+  return m && m[1] ? `JSESSIONID=${m[1]}` : null;
+}
+
 function engineSession(tok: string, agent: HttpAgent | HttpsAgent, cookie: string | undefined, verifyTls = false): Promise<Session> {
   if (!cookie) return Promise.resolve(false);
   const url = new URL("/api/auth/me", tok);
@@ -260,7 +266,7 @@ function farmGateway({ tok }: Targets, tokAgent: HttpAgent | HttpsAgent | null, 
           }
           if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return answer(400, { code: "validation", message: "Farm requests are JSON objects." });
         }
-        const session = await engineSession(tok, tokAgent, req.headers.cookie, !farm.insecureTls);
+        const session = await engineSession(tok, tokAgent, engineCookie(req.headers.cookie) ?? undefined, !farm.insecureTls);
         if (session === null) return answer(503, { code: "staffCheckUnavailable", message: "The engine cannot be reached to check the session. Nothing was done." });
         if (!session) return answer(401, { code: "signedOut", message: "Sign in to the back office first." });
 
@@ -270,7 +276,9 @@ function farmGateway({ tok }: Targets, tokAgent: HttpAgent | HttpsAgent | null, 
           if (typeof v === "string" && v) headers[h] = v;
         }
         // channel-api reads who the member is from their engine session, not from anything the browser states.
-        if (req.headers.cookie) headers["x-staff-cookie"] = req.headers.cookie;
+        // The engine's session cookie alone, as nginx sends it: never the host's other cookies.
+        const jsession = engineCookie(req.headers.cookie);
+        if (jsession) headers["x-staff-cookie"] = jsession;
         if (body.length) headers["content-length"] = String(body.length);
         const target = new URL(`/api/backoffice/farm${path}${url.search}`, farm.target);
         const send = target.protocol === "https:" ? httpsRequest : httpRequest;
